@@ -1,5 +1,6 @@
 name: AI review
 
+# Runs when someone with write access comments "@bandwidth-reviewer review" on a PR.
 on:
   issue_comment:
     types: [created]
@@ -24,6 +25,7 @@ jobs:
       - name: React 👀
         run: gh api "$COMMENT_URL" -f content=eyes --silent
 
+      # Checks out the default branch, not the PR, so PR code never runs here.
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
@@ -37,6 +39,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.issue.number }}
+          # Either a Bedrock API key (simplest) or an IAM access key pair.
           AWS_BEARER_TOKEN_BEDROCK: ${{ secrets.AWS_BEARER_TOKEN_BEDROCK }}
           AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
