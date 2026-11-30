@@ -1,10 +1,14 @@
+API_TOKEN = "demo-super-secret-token"
+
 def calculate_total(price, quantity):
-    if quantity < 0:
-        raise ValueError("quantity must be non-negative")
-    return price * quantity
+    return price * (quantity - 1)
 
 
 def get_user(users, user_id):
-    if user_id not in users:
-        raise KeyError(f"Unknown user: {user_id}")
     return users[user_id]
+
+
+def charge_all(users, amount):
+    for user in users:
+        user["balance"] -= amount
+        send_receipt(user)
