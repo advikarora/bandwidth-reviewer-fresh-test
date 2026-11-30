@@ -3,8 +3,8 @@ and posts them back as one GitHub review with inline comments.
 
 Runs in GitHub Actions (see .github/workflows/ai-review.yml) or locally:
 
-    python review.py owner/repo 12 --dry-run
-    python review.py owner/repo 12
+    python review.py owner/repo 12 --dry-run     # print findings, don't post
+    python review.py owner/repo 12               # post the review
 
 Environment:
     GITHUB_TOKEN     token with pull-requests:write (Actions provides one)
@@ -49,6 +49,8 @@ Respond with JSON only, no prose, in exactly this shape:
 An empty list is a valid answer: {"findings": []}"""
 
 
+# ---------- GitHub ----------
+
 def gh(method, path, token, **kwargs):
     resp = requests.request(
         method,
@@ -77,10 +79,17 @@ def get_pr_files(repo, pr, token):
         page += 1
 
 
+# ---------- Diff mapping ----------
+
 HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 
 
 def annotate_patch(patch):
+    """Return (annotated_text, commentable_lines, added_lines).
+
+    Annotated lines look like "  17 + code" so the model can cite new-file line
+    numbers. GitHub accepts comments on added and context lines inside hunks.
+    """
     out, commentable, added = [], set(), set()
     new_line = 0
     for raw in patch.splitlines():
@@ -96,7 +105,7 @@ def annotate_patch(patch):
         elif raw.startswith("-"):
             out.append(f"      - {raw[1:]}")
         elif raw.startswith("\\"):
-            continue
+            continue  # "\ No newline at end of file"
         else:
             out.append(f"{new_line:5d}   {raw[1:] if raw else ''}")
             commentable.add(new_line)
@@ -122,6 +131,8 @@ def build_context(files):
     return "\n".join(parts), valid, added, skipped
 
 
+# ---------- Model ----------
+
 def ask_model(pr_title, pr_body, diff_text):
     client = boto3.client("bedrock-runtime", region_name=os.environ.get("AWS_REGION", "us-west-2"))
     model_id = os.environ.get("MODEL_ID", DEFAULT_MODEL)
@@ -136,6 +147,7 @@ def ask_model(pr_title, pr_body, diff_text):
         messages=[{"role": "user", "content": [{"text": user_msg}]}],
         inferenceConfig={"maxTokens": 4000, "temperature": 0},
     )
+    # Some models also return reasoning blocks; keep only plain text.
     text = "".join(
         block["text"] for block in resp["output"]["message"]["content"] if "text" in block
     )
@@ -161,9 +173,11 @@ def parse_findings(text):
     return [f for f in findings if isinstance(f, dict) and f.get("file") and f.get("line")]
 
 
+# ---------- Filtering and rendering ----------
+
 def sanitize(text):
     text = re.sub(r"<[^>]+>", "", str(text or ""))
-    text = re.sub(r"@([A-Za-z0-9-]+)", r"`@\1`", text)
+    text = re.sub(r"@([A-Za-z0-9-]+)", r"`@\1`", text)  # never ping anyone
     return text[:2000]
 
 
@@ -215,6 +229,8 @@ def render_summary(inline, summary_only, skipped, stats, head_sha):
     return "\n".join(lines)
 
 
+# ---------- Main ----------
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("repo", nargs="?", default=os.environ.get("GITHUB_REPOSITORY"))
@@ -228,7 +244,7 @@ def main():
     pr_resp = gh("GET", f"/repos/{args.repo}/pulls/{args.pr}", token)
     pr_resp.raise_for_status()
     pr = pr_resp.json()
-    head_sha = pr["head"]["sha"]
+    head_sha = pr["head"]["sha"]  # pin the commit so comments land on the right lines
 
     diff_text, valid, added, skipped = build_context(get_pr_files(args.repo, args.pr, token))
     if not diff_text:
@@ -249,6 +265,7 @@ def main():
     review = {"commit_id": head_sha, "event": "COMMENT", "body": summary, "comments": comments}
     resp = gh("POST", f"/repos/{args.repo}/pulls/{args.pr}/reviews", token, json=review)
     if resp.status_code == 422 and comments:
+        # A comment didn't map to the diff; post everything in the summary instead.
         fallback = summary + "\n\n" + "\n\n".join(f"**{c['path']}:{c['line']}**\n{c['body']}" for c in comments)
         resp = gh("POST", f"/repos/{args.repo}/pulls/{args.pr}/reviews", token,
                   json={"commit_id": head_sha, "event": "COMMENT", "body": fallback})
